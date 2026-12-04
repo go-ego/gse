@@ -160,6 +160,42 @@ func TestSizeNoFreq(t *testing.T) {
 	tt.Equal(t, 2, seg.Size(2, "测", "10"))
 }
 
+func TestReaderFinalRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name, sep, last string
+		loadNoFreq      bool
+		wantFreq        float64
+		wantPOS         string
+	}{
+		{"word and frequency", "", "last 20", false, 20, ""},
+		{"trailing newline", "", "last 20\n", false, 20, ""},
+		{"tagged", "", "last 20 v", false, 20, "v"},
+		{"default frequency", "", "last", true, 5, ""},
+		{"missing frequency", "", "last", false, 0, ""},
+		{"invalid frequency", "", "last bad", true, 0, ""},
+		{"blank", "", "\n", true, 0, ""},
+		{"custom separator", ",", "last, 20", false, 20, ""},
+		{"custom separator tagged", ",", "last, 20, v", false, 20, "v"},
+		{"custom separator default frequency", ",", "last", true, 5, ""},
+		{"custom separator empty", ",", "", true, 0, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			seg := Segmenter{Dict: NewDict(), DictSep: tc.sep, LoadNoFreq: tc.loadNoFreq, TextFreq: "5"}
+			first := strings.Join([]string{"first", "10", "n"}, tc.sep+" ")
+			tt.Nil(t, seg.Reader(bufio.NewReader(strings.NewReader(first+"\n"+tc.last))))
+
+			if tc.wantFreq == 0 {
+				tt.Equal(t, 1, seg.Dict.NumTokens())
+				return
+			}
+			freq, pos, found := seg.Find("last")
+			tt.True(t, found)
+			tt.Equal(t, tc.wantFreq, freq)
+			tt.Equal(t, tc.wantPOS, pos)
+		})
+	}
+}
+
 func TestReaderMoreLog(t *testing.T) {
 	seg := &Segmenter{SkipLog: true, NotLoadHMM: true, MoreLog: true}
 	seg.Dict = NewDict()

@@ -474,12 +474,10 @@ func (seg *Segmenter) Reader(reader *bufio.Reader, files ...string) error {
 
 	// Read the word segmentation line by line
 	line := 0
-	for {
+	var fsErr error
+	for fsErr != io.EOF {
 		line++
-		var (
-			size  int
-			fsErr error
-		)
+		var size int
 		if seg.DictSep == "" {
 			size, fsErr = fmt.Fscanln(reader, &text, &freqText, &pos)
 		} else {
@@ -488,17 +486,11 @@ func (seg *Segmenter) Reader(reader *bufio.Reader, files ...string) error {
 
 		if fsErr != nil {
 			if fsErr == io.EOF {
-				// End of file
-				if seg.DictSep == "" {
+				// A final record may have fields even without a trailing newline.
+				if size == 0 || text == "" {
 					break
 				}
-
-				if seg.DictSep != "" && text == "" {
-					break
-				}
-			}
-
-			if size > 0 {
+			} else if size > 0 {
 				if seg.MoreLog {
 					log.Printf("File '%v' line \"%v\" read error: %v, skip",
 						file, line, fsErr.Error())
@@ -514,7 +506,7 @@ func (seg *Segmenter) Reader(reader *bufio.Reader, files ...string) error {
 			continue
 		}
 
-		if size == 2 {
+		if size < 3 {
 			// No part of speech, marked as an empty string
 			pos = ""
 		}
