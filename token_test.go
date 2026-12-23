@@ -138,14 +138,37 @@ func TestLookupTokensSize(t *testing.T) {
 	tt.Equal(t, 2, seg.Dict.LookupTokens(words, tokens))
 }
 
-func TestSegmentLongToken(t *testing.T) {
+// a token holding the whole total frequency has a zero distance
+func TestSegmentZeroDistance(t *testing.T) {
 	var seg Segmenter
 	seg.Dict = NewDict()
-	long := strings.Repeat("长", 40) // above the 32 stack buffer
-	tt.Nil(t, seg.AddToken(long, 100))
+	tt.Nil(t, seg.AddToken("你好世界", 100))
 	seg.CalcToken()
 
-	tt.Equal(t, 40, seg.Dict.MaxTokenLen())
-	tt.Equal(t, "[短 "+long+" 短]", seg.Slice("短"+long+"短"))
-	tt.Equal(t, 40, len(seg.Dict.Tokens[0].Segments()))
+	tt.Equal(t, "[你好世界]", seg.Slice("你好世界"))
+	tt.Equal(t, "[你好世界 啊]", seg.Slice("你好世界啊"))
+	tt.Equal(t, "[你 好 世 界]", seg.Slice("你好世界", true))
+
+	// a token added without CalcToken has a zero distance too
+	tt.Nil(t, seg.AddToken("测试", 10))
+	tt.Nil(t, seg.AddToken("新词", 10))
+	seg.CalcToken()
+	tt.Nil(t, seg.AddToken("测试新词", 10))
+	tt.Equal(t, "[测试新词]", seg.Slice("测试新词"))
+	tt.Equal(t, "[啊 测试新词]", seg.Slice("啊测试新词"))
+}
+
+func TestSegmentLongToken(t *testing.T) {
+	// around the stack buffer boundary
+	for _, n := range []int{stackTokenLen, stackTokenLen + 1, 70} {
+		var seg Segmenter
+		seg.Dict = NewDict()
+		long := strings.Repeat("长", n)
+		tt.Nil(t, seg.AddToken(long, 100))
+		seg.CalcToken()
+
+		tt.Equal(t, n, seg.Dict.MaxTokenLen())
+		tt.Equal(t, "[短 "+long+" 短]", seg.Slice("短"+long+"短"))
+		tt.Equal(t, n, len(seg.Dict.Tokens[0].Segments()))
+	}
 }

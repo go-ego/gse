@@ -17,7 +17,6 @@ package gse
 import (
 	"bufio"
 	"bytes"
-	"fmt"
 	"io"
 	"log"
 	"math"
@@ -387,7 +386,7 @@ func (seg *Segmenter) ReadTFIDF(file string) error {
 
 // Size frequency is calculated based on the size of the text
 func (seg *Segmenter) Size(size int, text, freqText string) (freq float64) {
-	if size == 0 {
+	if size == 0 || text == "" {
 		// End of file or error line
 		// continue
 		return
@@ -405,9 +404,10 @@ func (seg *Segmenter) Size(size int, text, freqText string) (freq float64) {
 	// Analyze the word frequency
 	var err error
 	freq, err = strconv.ParseFloat(freqText, 64)
-	if err != nil {
+	if err != nil || math.IsNaN(freq) || math.IsInf(freq, 0) {
+		// a non-finite freq would break the total frequency
 		// continue
-		return
+		return 0.0
 	}
 
 	// Filter out the words that are too infrequent
@@ -431,7 +431,7 @@ func (seg *Segmenter) ReadN(reader *bufio.Reader) (size int, text, freqText, pos
 	parts := strings.Split(txt, seg.DictSep+" ")
 	size = len(parts)
 
-	text = parts[0]
+	text = strings.TrimSpace(parts[0])
 	if size > 1 {
 		freqText = strings.TrimSpace(parts[1])
 	}
@@ -450,7 +450,7 @@ func (seg *Segmenter) ReadNTFIDF(reader *bufio.Reader) (size int, text, freqText
 	parts := strings.Split(txt, seg.DictSep+" ")
 	size = len(parts)
 
-	text = parts[0]
+	text = strings.TrimSpace(parts[0])
 	if size > 2 {
 		freqText = strings.TrimSpace(parts[1])
 		idfText = strings.TrimSpace(strings.Trim(parts[2], "\n"))
@@ -459,128 +459,105 @@ func (seg *Segmenter) ReadNTFIDF(reader *bufio.Reader) (size int, text, freqText
 	return
 }
 
+// readFields read a whitespace separated line,
+// returns the number of fields and the first three fields
+func readFields(reader *bufio.Reader) (size int, fields [3]string, err error) {
+	var txt string
+	txt, err = reader.ReadString('\n')
+	size = copy(fields[:], strings.Fields(txt))
+	return
+}
+
 // Reader load dictionary from io.Reader
 func (seg *Segmenter) Reader(reader *bufio.Reader, files ...string) error {
-	var (
-		file           string
-		text, freqText string
-		freq           float64
-		pos            string
-	)
-
+	var file string
 	if len(files) > 0 {
 		file = files[0]
 	}
 
 	// Read the word segmentation line by line
-	line := 0
-	var fsErr error
-	for fsErr != io.EOF {
-		line++
-		var size int
+	for line := 1; ; line++ {
+		var (
+			size                int
+			text, freqText, pos string
+			fsErr               error
+		)
 		if seg.DictSep == "" {
-			size, fsErr = fmt.Fscanln(reader, &text, &freqText, &pos)
+			var fields [3]string
+			size, fields, fsErr = readFields(reader)
+			text, freqText, pos = fields[0], fields[1], fields[2]
 		} else {
 			size, text, freqText, pos, fsErr = seg.ReadN(reader)
 		}
 
-		if fsErr != nil {
-			if fsErr == io.EOF {
-				// A final record may have fields even without a trailing newline.
-				if size == 0 || text == "" {
-					break
-				}
-			} else if size > 0 {
-				if seg.MoreLog {
-					log.Printf("File '%v' line \"%v\" read error: %v, skip",
-						file, line, fsErr.Error())
-				}
-			} else {
-				log.Printf("File '%v' line \"%v\" is empty, read error: %v, skip",
-					file, line, fsErr.Error())
+		if fsErr != nil && fsErr != io.EOF {
+			log.Printf("File '%v' line \"%v\" read error: %v", file, line, fsErr)
+			return fsErr
+		}
+
+		// the last line may not end with '\n', add it before the EOF break
+		freq := seg.Size(size, text, freqText)
+		if freq > 0 {
+			if size < 3 {
+				// No part of speech, marked as an empty string
+				pos = ""
 			}
+
+			// Add participle tokens to the dictionary
+			seg.Dict.AddToken(seg.ToToken(text, freq, pos))
+		} else if size > 0 && seg.MoreLog {
+			log.Printf("File '%v' line \"%v\" is invalid, skip", file, line)
 		}
 
-		freq = seg.Size(size, text, freqText)
-		if freq == 0.0 {
-			continue
+		if fsErr == io.EOF {
+			return nil
 		}
-
-		if size < 3 {
-			// No part of speech, marked as an empty string
-			pos = ""
-		}
-
-		// Add participle tokens to the dictionary
-		seg.Dict.AddToken(seg.ToToken(text, freq, pos))
 	}
-
-	return nil
 }
 
 // ReaderTFIDF load tfidf dictionary from io.Reader
 func (seg *Segmenter) ReaderTFIDF(reader *bufio.Reader, files ...string) error {
-	var (
-		file                    string
-		text, freqText, idfText string
-		freq                    float64
-		inverseFreq             float64
-	)
-
+	var file string
 	if len(files) > 0 {
 		file = files[0]
 	}
 
 	// Read the word segmentation line by line
-	line := 0
-	for {
-		line++
+	for line := 1; ; line++ {
 		var (
-			size  int
-			fsErr error
+			size                    int
+			text, freqText, idfText string
+			fsErr                   error
 		)
 		if seg.DictSep == "" {
-			size, fsErr = fmt.Fscanln(reader, &text, &freqText, &idfText)
+			var fields [3]string
+			size, fields, fsErr = readFields(reader)
+			text, freqText, idfText = fields[0], fields[1], fields[2]
 		} else {
 			size, text, freqText, idfText, fsErr = seg.ReadNTFIDF(reader)
 		}
 
-		if fsErr != nil {
-			if fsErr == io.EOF {
-				// End of file
-				if seg.DictSep == "" {
-					break
-				}
-
-				if seg.DictSep != "" && text == "" {
-					break
-				}
-			}
-
-			if size > 0 {
-				if seg.MoreLog {
-					log.Printf("File '%v' line \"%v\" read error: %v, skip",
-						file, line, fsErr.Error())
-				}
-			} else {
-				log.Printf("File '%v' line \"%v\" is empty, read error: %v, skip",
-					file, line, fsErr.Error())
-			}
+		if fsErr != nil && fsErr != io.EOF {
+			log.Printf("File '%v' line \"%v\" read error: %v", file, line, fsErr)
+			return fsErr
 		}
 
-		freq = seg.Size(size, text, freqText)
-		inverseFreq = seg.Size(size, text, idfText)
-		if freq == 0.0 || inverseFreq == 0.0 {
-			continue
+		// the last line may not end with '\n', add it before the EOF break
+		freq := seg.Size(size, text, freqText)
+		inverseFreq := seg.Size(size, text, idfText)
+		if freq > 0 && inverseFreq > 0 {
+			// Add participle tokens to the dictionary
+			token := seg.ToToken(text, freq)
+			token.inverseFreq = inverseFreq
+			seg.Dict.AddToken(token)
+		} else if size > 0 && seg.MoreLog {
+			log.Printf("File '%v' line \"%v\" is invalid, skip", file, line)
 		}
 
-		// Add participle tokens to the dictionary
-		token := seg.ToToken(text, freq)
-		token.inverseFreq = inverseFreq
-		seg.Dict.AddToken(token)
+		if fsErr == io.EOF {
+			return nil
+		}
 	}
-
-	return nil
 }
 
 // DictPaths get the dict's paths
