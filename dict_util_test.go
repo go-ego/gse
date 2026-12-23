@@ -16,10 +16,12 @@ package gse
 
 import (
 	"bufio"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/go-ego/gse/types"
 	"github.com/vcaesar/tt"
@@ -248,4 +250,102 @@ func TestReaderTFIDF(t *testing.T) {
 	tt.Nil(t, seg.ReaderTFIDF(bufio.NewReader(strings.NewReader("末尾, 30, 6"))))
 	_, _, ok = seg.FindTFIDF("末尾")
 	tt.Bool(t, ok)
+}
+
+func newReaderSeg(sep string) *Segmenter {
+	seg := &Segmenter{SkipLog: true, NotLoadHMM: true, DictSep: sep}
+	seg.Dict = NewDict()
+	seg.Init()
+	return seg
+}
+
+// https://github.com/go-ego/gse/issues/173
+func TestReaderLastLine(t *testing.T) {
+	cases := []struct{ sep, text string }{
+		{"", "a1 10 n\nb1 20 n\nc1 30 n"},
+		{"", "a1 10\nb1 20\nc1 30"},
+		{"", "a1 10 n\nb1 20 n\nc1 30"},
+		{"", "a1 10 n\r\n\nb1 20 n\r\nc1 30\r\n"},
+		{",", "a1, 10, n\nb1, 20, n\nc1, 30"},
+		{",", "a1, 10\n\nb1, 20\nc1, 30\n"},
+	}
+	for _, c := range cases {
+		seg := newReaderSeg(c.sep)
+		tt.Nil(t, seg.Reader(bufio.NewReader(strings.NewReader(c.text))))
+		tt.Equal(t, 3, seg.Dict.NumTokens(), c.text)
+
+		freq, _, ok := seg.Find("c1")
+		tt.Bool(t, ok, c.text)
+		tt.Equal(t, 30, freq)
+	}
+
+	seg := newReaderSeg("")
+	tt.Nil(t, seg.Reader(bufio.NewReader(strings.NewReader("a1 10 n\nb1 20 v"))))
+	_, pos, ok := seg.Find("b1")
+	tt.Bool(t, ok)
+	tt.Equal(t, "v", pos)
+}
+
+func TestReaderEmpty(t *testing.T) {
+	for _, sep := range []string{"", ","} {
+		for _, text := range []string{"", "\n\n", " \n"} {
+			seg := newReaderSeg(sep)
+			seg.LoadNoFreq = true
+			seg.TextFreq = "5"
+			tt.Nil(t, seg.Reader(bufio.NewReader(strings.NewReader(text))))
+			tt.Nil(t, seg.ReaderTFIDF(bufio.NewReader(strings.NewReader(text))))
+			tt.Equal(t, 0, seg.Dict.NumTokens())
+		}
+	}
+}
+
+func TestReaderNoFreqSep(t *testing.T) {
+	seg := newReaderSeg(",")
+	seg.LoadNoFreq = true
+	seg.TextFreq = "5"
+	tt.Nil(t, seg.Reader(bufio.NewReader(strings.NewReader("单词\n\n末尾"))))
+	tt.Equal(t, 2, seg.Dict.NumTokens())
+	freq, _, ok := seg.Find("末尾")
+	tt.Bool(t, ok)
+	tt.Equal(t, 5, freq)
+}
+
+func TestReaderError(t *testing.T) {
+	errRead := errors.New("read failed")
+	for _, sep := range []string{"", ","} {
+		seg := newReaderSeg(sep)
+		tt.Equal(t, errRead, seg.Reader(bufio.NewReader(iotest.ErrReader(errRead))))
+		tt.Equal(t, errRead, seg.ReaderTFIDF(bufio.NewReader(iotest.ErrReader(errRead))))
+	}
+}
+
+func TestNonFiniteFreq(t *testing.T) {
+	for _, freq := range []string{"1e999", "inf", "-inf", "NaN"} {
+		seg := newReaderSeg("")
+		tt.Equal(t, 0, seg.Size(2, "测试", freq), freq)
+
+		text := "测试 " + freq + " n\n中文 10 n\n"
+		tt.Nil(t, seg.Reader(bufio.NewReader(strings.NewReader(text))))
+		tt.Nil(t, seg.LoadDictMap([]map[string]string{{"text": "分词", "freq": freq}}))
+		tt.Equal(t, 1, seg.Dict.NumTokens(), freq)
+		tt.Equal(t, 10, seg.Dict.TotalFreq(), freq)
+	}
+}
+
+func TestLoadTFIDFDictStrCRLF(t *testing.T) {
+	seg := newReaderSeg("")
+	tt.Nil(t, seg.LoadTFIDFDictStr(&types.LoadDictFile{FilePath: "测试 10 3\r\n结尾 30 6\r\n"}))
+	freq, idf, ok := seg.FindTFIDF("结尾")
+	tt.Bool(t, ok)
+	tt.Equal(t, 30, freq)
+	tt.Equal(t, 6, idf)
+}
+
+func TestReaderTFIDFLastLine(t *testing.T) {
+	seg := newReaderSeg("")
+	tt.Nil(t, seg.ReaderTFIDF(bufio.NewReader(strings.NewReader("测试 10 3\n结尾 30 6"))))
+	freq, idf, ok := seg.FindTFIDF("结尾")
+	tt.Bool(t, ok)
+	tt.Equal(t, 30, freq)
+	tt.Equal(t, 6, idf)
 }

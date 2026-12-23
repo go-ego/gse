@@ -169,7 +169,7 @@ func (seg *Segmenter) LoadTFIDFDictStr(dictFile *types.LoadDictFile) error {
 		// frequency
 		freq := seg.Size(size, text, strings.TrimSpace(freqText))
 		// invserse frequency
-		inverseFreq := seg.Size(size, text, inverseFreqText)
+		inverseFreq := seg.Size(size, text, strings.TrimSpace(inverseFreqText))
 		if freq != 0.0 && inverseFreq != 0.0 {
 			// add the words to the token
 			token := seg.ToToken(text, freq)

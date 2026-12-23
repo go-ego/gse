@@ -20,6 +20,9 @@ import (
 	"unicode/utf8"
 )
 
+// stackTokenLen is the max token length segmentWords handles without heap buffers
+const stackTokenLen = 64
+
 // Segmenter define the segmenter structure
 type Segmenter struct {
 	Dict     *Dictionary
@@ -113,8 +116,13 @@ func (seg *Segmenter) internalSegment(bytes []byte, searchMode bool) []Segment {
 }
 
 func (seg *Segmenter) segmentWords(text []Text, searchMode bool) []Segment {
-	// The case where the division is no longer possible in the search mode
+	// CalcToken relies on search-mode segmentation for multi-token dictionary entries.
+	// A single token has no searchable sub-segments and is handled by the public APIs.
 	if searchMode && len(text) == 1 {
+		return nil
+	}
+
+	if seg.Dict == nil {
 		return nil
 	}
 
@@ -125,15 +133,11 @@ func (seg *Segmenter) segmentWords(text []Text, searchMode bool) []Segment {
 	//
 	jumpers := make([]jumper, len(text))
 
-	if seg.Dict == nil {
-		return nil
-	}
-
-	// stack buffers for the usual short max token length,
+	// stack buffers for the usual short max token length (zh 16, jp 42),
 	// this is called once per dictionary token by CalcToken
 	var (
-		tokenBuf [32]*Token
-		sizeBuf  [32]int
+		tokenBuf [stackTokenLen]*Token
+		sizeBuf  [stackTokenLen]int
 	)
 	tokens, sizes := tokenBuf[:], sizeBuf[:]
 	if seg.Dict.maxTokenLen > len(tokenBuf) {
@@ -210,7 +214,7 @@ func searchModeSingleWord(seg *Segmenter, s string, searchMode ...bool) bool {
 
 // updateJumper Update the jump information:
 //  1. When the location has never been visited
-//     (the case where jumper.minDistance is zero), or
+//     (the case where jumper.token is nil), or
 //  2. When the current shortest path at the location
 //     is greater than the new shortest path
 //
@@ -218,7 +222,7 @@ func searchModeSingleWord(seg *Segmenter, s string, searchMode ...bool) bool {
 // add the probability of the new split
 func updateJumper(jumper *jumper, baseDistance float32, token *Token, size int) {
 	newDistance := baseDistance + token.distance
-	if jumper.minDistance == 0 || jumper.minDistance > newDistance {
+	if jumper.token == nil || jumper.minDistance > newDistance {
 		jumper.minDistance = newDistance
 		jumper.token = token
 		jumper.size = int32(size)
